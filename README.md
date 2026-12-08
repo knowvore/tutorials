@@ -4,6 +4,7 @@ Runnable examples and source articles for [Knowvore](https://knowvore.com/). Eac
 
 | Tutorial | English | Português do Brasil |
 | --- | --- | --- |
+| #026 · DuckDB and Parquet | [Tutorial and exercise](026-duckdb-parquet/) | [Tutorial e exercício](026-duckdb-parquet/README.pt-BR.md) |
 | #025 · Claude Code after opening a PR | [Tutorial and exercise](025-claude-code-steward/) | [Tutorial e exercício](025-claude-code-steward/README.pt-BR.md) |
 
 Each lesson links to its tested commit. Use that version to reproduce the video, and check the current branch for corrections. Please open an issue for reproducibility problems and include the language, runtime version, command, and observed output.
