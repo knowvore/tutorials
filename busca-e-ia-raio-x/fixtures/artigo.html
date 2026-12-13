@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <title>Artigo de teste · Raio-X</title>
+  <script type="application/ld+json">
+  {"@context": "https://schema.org", "@type": "VideoObject",
+   "name": "Vídeo de teste", "thumbnailUrl": "https://exemplo.test/capa.jpg"}
+  </script>
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": </script>
+</head>
+<body>
+  <nav><a href="/">Início</a> <a href="/trilhas/">Trilhas</a></nav>
+  <main>
+    <h1>Ordem dos dados no Parquet</h1>
+    <p>A ordem mudou os <strong>grupos candidatos</strong>: 4 de 32.</p>
+    <h2>Como reproduzir</h2>
+    <ol>
+      <li>Gere os dados.</li>
+      <li>Rode a consulta:
+        <ul><li>arquivo agrupado</li><li>arquivo intercalado</li></ul>
+      </li>
+    </ol>
+    <table>
+      <tr><th>Arquivo</th><th>Grupos</th></tr>
+      <tr><td>agrupado</td><td>4</td></tr>
+      <tr><td>intercalado</td><td>32</td></tr>
+    </table>
+    <pre>SELECT count(*)
+FROM dados;</pre>
+    <p>Fonte: <a href="/pt-br/026/">teste #026</a> e <a href="#topo">topo</a>.</p>
+    <div id="app"></div>
+    <script>document.getElementById("app").textContent = "texto que só aparece com JavaScript";</script>
+  </main>
+  <footer>Rodapé</footer>
+</body>
+</html>

@@ -1,7 +1,9 @@
-"""Raio-X v1: o que um robô vê numa URL, sem navegador e sem JavaScript.
+"""Raio-X v3: o que um robô vê numa URL, sem navegador e sem JavaScript.
 
 Para uma URL, mostra o status HTTP, o canonical, o meta robots e o header
 X-Robots-Tag, se a URL está no sitemap e se o texto principal chega no HTML.
+Com --extrair, mostra o texto principal como um agente sem navegador o
+recebe: título, h1/h2, parágrafos, listas, tabelas e o JSON-LD da página.
 Usa só a biblioteca padrão do Python.
 """
 
@@ -15,8 +17,8 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 
-VERSION = "1"
-USER_AGENT = "KnowvoreRaioX/1 (+https://knowvore.com)"
+VERSION = "3"
+USER_AGENT = "KnowvoreRaioX/3 (+https://knowvore.com)"
 TIMEOUT = 10  # segundos por operação de socket, não pelo download inteiro
 MAX_BYTES = 5 * 1024 * 1024
 MAX_SITEMAPS = 20
@@ -335,6 +337,386 @@ def analyze(url, fetcher=None):
     }
 
 
+# --- Extração (v3): o texto como um agente sem navegador recebe -------------
+
+HEADING_TAGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
+# Tags que começam ou terminam um bloco de texto na extração.
+BLOCK_TAGS = HEADING_TAGS | {
+    "p", "div", "section", "article", "main", "header", "footer", "aside", "nav",
+    "blockquote", "figure", "figcaption", "pre", "ul", "ol", "li", "dl", "dt", "dd",
+    "details", "summary", "table", "caption", "form", "address", "hr", "br",
+}
+# Fora de <main>/<article>, estas regiões costumam ser navegação, não conteúdo.
+CHROME_TAGS = {"nav", "header", "footer", "aside"}
+# Propriedades obrigatórias segundo os guias do Google para cada tipo.
+JSONLD_REQUIRED = {"VideoObject": ("name", "thumbnailUrl", "uploadDate")}
+
+
+class ExtractParser(HTMLParser):
+    """Separa o HTML em blocos: títulos, parágrafos, itens de lista e tabelas.
+
+    Guarda os blocos de <main>/<article> e, à parte, os da página inteira
+    sem nav/header/footer/aside, usados quando não há <main> nem <article>.
+    Links http(s) viram [texto](URL), para a fonte não se perder do trecho.
+    Também guarda o conteúdo de cada <script type="application/ld+json">.
+    """
+
+    def __init__(self, base_url=""):
+        super().__init__(convert_charrefs=True)
+        self.base_url = base_url
+        self.title = ""
+        self.main_blocks = []
+        self.body_blocks = []
+        self.jsonld = []
+        self.has_main = False
+        self._in_title = False
+        self._in_head = False
+        self._skip = 0
+        self._svg = 0
+        self._main = 0
+        self._chrome = 0
+        self._jsonld = None
+        self._buffer = []
+        self._heading = None
+        self._lists = []  # pilha de [tag, itens vistos]
+        self._items = []  # pilha de marcadores dos <li> abertos
+        self._pre = 0
+        self._table = 0
+        self._rows = []
+        self._row = None
+        self._cell = None
+        self._link = None  # (href, buffer, posição onde o texto do link começa)
+
+    def _target(self):
+        return self._cell if self._table and self._cell is not None else self._buffer
+
+    def _start_link(self, href):
+        url = urllib.parse.urljoin(self.base_url, href.strip()) if href.strip() else ""
+        if is_http_url(url) and not href.strip().startswith("#"):
+            buffer = self._target()
+            self._link = (url, buffer, len(buffer))
+
+    def _end_link(self):
+        if self._link is None:
+            return
+        url, buffer, start = self._link
+        self._link = None
+        if buffer is not self._target() or start > len(buffer):
+            return  # o bloco já foi fechado no meio do link
+        raw = "".join(buffer[start:])
+        text = " ".join(raw.split())
+        if text:
+            lead = " " if raw[:1].isspace() else ""
+            trail = " " if raw[-1:].isspace() else ""
+            buffer[start:] = [f"{lead}[{text}]({url}){trail}"]
+
+    def _emit(self, block):
+        if self._main:
+            self.main_blocks.append(block)
+        if self._main or not self._chrome:
+            self.body_blocks.append(block)
+
+    def _flush(self):
+        raw = "".join(self._buffer)
+        self._buffer = []
+        text = raw.strip("\n").rstrip() if self._pre else " ".join(raw.split())
+        if not text:
+            return
+        if self._heading:
+            block = {"tipo": self._heading, "texto": text}
+        elif self._items:
+            block = {"tipo": "li", "nivel": len(self._lists), "marcador": self._items[-1],
+                     "texto": text}
+        else:
+            block = {"tipo": "pre" if self._pre else "p", "texto": text}
+        self._emit(block)
+
+    def handle_starttag(self, tag, attrs):
+        attrs = {key: (value or "") for key, value in attrs}
+        if tag == "head":
+            self._in_head = True
+            return
+        if tag == "body" or tag not in HEAD_TAGS:
+            self._in_head = False
+        if tag == "title" and not self._svg:
+            self._in_title = True
+        if tag == "script" and \
+                attrs.get("type", "").split(";")[0].strip().lower() == "application/ld+json":
+            self._jsonld = []
+        if tag in VOID_TAGS and tag != "br":
+            return
+        if tag == "svg":
+            self._svg += 1
+        if tag in SKIPPED_TAGS:
+            self._skip += 1
+            return
+        if self._skip or self._in_head:
+            return
+        if tag == "a":
+            self._start_link(attrs.get("href", ""))
+            return
+        if self._table:
+            self._table_start(tag)
+            return
+        if tag in BLOCK_TAGS:
+            self._flush()
+        if tag in ("main", "article"):
+            self._main += 1
+            self.has_main = True
+        elif tag in CHROME_TAGS:
+            self._chrome += 1
+        elif tag in HEADING_TAGS:
+            self._heading = tag
+        elif tag in ("ul", "ol"):
+            self._lists.append([tag, 0])
+        elif tag == "li":
+            marker = "-"
+            if self._lists:
+                self._lists[-1][1] += 1
+                if self._lists[-1][0] == "ol":
+                    marker = f"{self._lists[-1][1]}."
+            self._items.append(marker)
+        elif tag == "pre":
+            self._pre += 1
+        elif tag == "table":
+            self._table = 1
+            self._rows = []
+
+    def _table_start(self, tag):
+        if tag == "table":
+            self._table += 1  # tabela dentro de tabela vira texto da célula
+        elif self._table == 1 and tag == "tr":
+            self._end_row()
+            self._row = []
+        elif self._table == 1 and tag in ("td", "th"):
+            self._end_cell()
+            self._cell = []
+        elif tag == "br" and self._cell is not None:
+            self._cell.append(" ")
+
+    def handle_endtag(self, tag):
+        if tag == "head":
+            self._in_head = False
+        if tag == "title":
+            self._in_title = False
+        if tag == "script" and self._jsonld is not None:
+            self.jsonld.append("".join(self._jsonld))
+            self._jsonld = None
+        if tag == "svg" and self._svg:
+            self._svg -= 1
+        if tag in SKIPPED_TAGS:
+            if self._skip:
+                self._skip -= 1
+            return
+        if self._skip:
+            return
+        if tag == "a":
+            self._end_link()
+            return
+        if self._table:
+            self._table_end(tag)
+            return
+        if tag in BLOCK_TAGS:
+            self._flush()
+        if tag in ("main", "article") and self._main:
+            self._main -= 1
+        elif tag in CHROME_TAGS and self._chrome:
+            self._chrome -= 1
+        elif tag in HEADING_TAGS:
+            self._heading = None
+        elif tag in ("ul", "ol") and self._lists:
+            self._lists.pop()
+        elif tag == "li" and self._items:
+            self._items.pop()
+        elif tag == "pre" and self._pre:
+            self._pre -= 1
+
+    def _table_end(self, tag):
+        if tag == "table":
+            self._table -= 1
+            if not self._table:
+                self._end_row()
+                if self._rows:
+                    self._emit({"tipo": "tabela", "linhas": self._rows})
+                self._rows = []
+        elif self._table == 1 and tag in ("td", "th"):
+            self._end_cell()
+        elif self._table == 1 and tag == "tr":
+            self._end_row()
+
+    def _end_cell(self):
+        if self._cell is not None:
+            if self._row is None:
+                self._row = []
+            self._row.append(" ".join("".join(self._cell).split()))
+            self._cell = None
+
+    def _end_row(self):
+        self._end_cell()
+        if self._row and any(self._row):
+            self._rows.append(self._row)
+        self._row = None
+
+    def handle_data(self, data):
+        if self._jsonld is not None:
+            self._jsonld.append(data)
+            return
+        if self._in_title:
+            self.title += data
+            return
+        if self._skip or self._in_head:
+            return
+        if self._table:
+            if self._cell is not None:
+                self._cell.append(data)
+            return
+        self._buffer.append(data)
+
+    def close(self):
+        super().close()
+        if self._table:
+            self._table = 1
+            self._table_end("table")
+        self._flush()
+
+
+def _jsonld_items(data):
+    """Objetos de primeiro nível de um JSON-LD, abrindo listas e @graph."""
+    items = data if isinstance(data, list) else [data]
+    for item in items:
+        if isinstance(item, dict):
+            yield item
+            if "@graph" in item:
+                yield from _jsonld_items(item["@graph"])
+
+
+def _types_of(item):
+    kind = item.get("@type")
+    return [name for name in (kind if isinstance(kind, list) else [kind])
+            if isinstance(name, str)]
+
+
+def check_jsonld(raw_blocks):
+    """Para cada bloco: se é JSON válido, que @type declara e que propriedade
+    obrigatória falta nos tipos de JSONLD_REQUIRED."""
+    result = []
+    for raw in raw_blocks:
+        try:
+            data = json.loads(raw)
+        except ValueError as error:
+            result.append({"valido": False, "erro": str(error), "tipos": [], "faltando": []})
+            continue
+        types, missing = [], []
+        for item in _jsonld_items(data):
+            for kind in _types_of(item):
+                if kind not in types:
+                    types.append(kind)
+                for prop in JSONLD_REQUIRED.get(kind, ()):
+                    if item.get(prop) in (None, "", []):
+                        missing.append(f"{kind}.{prop}")
+        result.append({"valido": True, "erro": None, "tipos": types, "faltando": missing})
+    return result
+
+
+def block_words(block):
+    if block["tipo"] == "tabela":
+        return sum(len(cell.split()) for row in block["linhas"] for cell in row)
+    return len(block["texto"].split())
+
+
+def extract_html(html, base_url=""):
+    parser = ExtractParser(base_url)
+    parser.feed(html)
+    parser.close()
+    blocks = parser.main_blocks if parser.has_main else parser.body_blocks
+    count = {}
+    for block in blocks:
+        count[block["tipo"]] = count.get(block["tipo"], 0) + 1
+    return {
+        "titulo": " ".join(parser.title.split()),
+        "origem_do_texto": ("<main>/<article>" if parser.has_main
+                            else "página sem nav, header, footer e aside"),
+        "palavras": sum(block_words(block) for block in blocks),
+        "contagem": count,
+        "blocos": blocks,
+        "json_ld": check_jsonld(parser.jsonld),
+    }
+
+
+def decode_body(headers, body):
+    content_type = (header_values(headers, "content-type") or [""])[0]
+    charset = "utf-8"
+    if "charset=" in content_type:
+        charset = content_type.split("charset=")[-1].split(";")[0].strip() or charset
+    try:
+        return content_type, body.decode(charset, "replace")
+    except LookupError:
+        return content_type, body.decode("utf-8", "replace")
+
+
+def extract(url, fetcher=None):
+    """Uma requisição: o texto principal em blocos e o JSON-LD da página."""
+    fetcher = fetcher or fetch
+    status, final_url, headers, body = fetcher(url)
+    body, cut = truncate(body)
+    content_type, html = decode_body(headers, body)
+    report = {"raio_x": VERSION, "modo": "extrair", "url": url, "url_final": final_url,
+              "status": status, "content_type": content_type, "html_cortado": cut}
+    report.update(extract_html(html, final_url))
+    return report
+
+
+def render_block(block):
+    kind = block["tipo"]
+    if kind in HEADING_TAGS:
+        return "#" * int(kind[1]) + " " + block["texto"]
+    if kind == "li":
+        return "  " * max(block["nivel"] - 1, 0) + block["marcador"] + " " + block["texto"]
+    if kind == "tabela":
+        return "\n".join("| " + " | ".join(row) + " |" for row in block["linhas"])
+    if kind == "pre":
+        return "\n".join("    " + line for line in block["texto"].splitlines())
+    return block["texto"]
+
+
+def render_extract(report):
+    count = report["contagem"]
+    headings = " · ".join(f"{tag} {count[tag]}" for tag in sorted(HEADING_TAGS) if tag in count)
+    lines = [
+        f"Raio-X v{report['raio_x']} · extração · {report['url']}",
+        "",
+        mark(report["status"] == 200) + f"Status HTTP       {report['status']}",
+    ]
+    if report["url_final"] != report["url"]:
+        lines.append("      " + f"Redirecionou para {report['url_final']}")
+    lines.append(mark(bool(report["titulo"])) + "Título            " +
+                 (report["titulo"] or "ausente"))
+    lines.append(mark("h1" in count) + "Títulos no texto  " + (headings or "nenhum"))
+    lines.append("      " + f"Blocos            {count.get('p', 0)} parágrafos · "
+                 f"{count.get('li', 0)} itens de lista · {count.get('tabela', 0)} tabelas · "
+                 f"{count.get('pre', 0)} blocos de código")
+    lines.append(mark(report["palavras"] >= MIN_WORDS) +
+                 f"Texto sem JS      {report['palavras']} palavras, de {report['origem_do_texto']}")
+    if not report["json_ld"]:
+        lines.append("      JSON-LD           nenhum bloco")
+    for index, item in enumerate(report["json_ld"], 1):
+        if not item["valido"]:
+            lines.append(mark(False) + f"JSON-LD {index}         inválido: {item['erro']}")
+            continue
+        text = f"JSON-LD {index}         " + (", ".join(item["tipos"]) or "sem @type")
+        if item["faltando"]:
+            text += " · falta " + ", ".join(item["faltando"])
+        lines.append(mark(not item["faltando"]) + text)
+    if report["html_cortado"]:
+        lines.append(f"      HTML maior que {MAX_BYTES} bytes: só o começo foi lido.")
+    lines += ["", "--- Texto como chega sem navegador ---", ""]
+    if not report["blocos"]:
+        lines.append("(nenhum texto no HTML entregue)")
+    for block in report["blocos"]:
+        lines += [render_block(block), ""]
+    return "\n".join(lines).rstrip()
+
+
 def mark(ok):
     return "[ok]  " if ok else "[!!]  "
 
@@ -395,18 +777,22 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("url", help="URL completa, com https://")
     parser.add_argument("--json", action="store_true", help="saída em JSON")
+    parser.add_argument("--extrair", action="store_true",
+                        help="mostra o texto principal como um agente sem navegador recebe")
     args = parser.parse_args(argv)
     if not is_http_url(args.url):
         print(f"URL inválida: {args.url}. Use o endereço completo, com http:// ou https://.",
               file=sys.stderr)
         return 2
     try:
-        report = analyze(args.url)
+        report = extract(args.url) if args.extrair else analyze(args.url)
     except NETWORK_ERRORS as error:
         print(f"Não consegui abrir {args.url}: {error}", file=sys.stderr)
         return 2
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
+    elif args.extrair:
+        print(render_extract(report))
     else:
         print(render(report))
     return 0
