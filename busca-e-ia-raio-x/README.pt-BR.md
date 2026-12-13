@@ -49,6 +49,7 @@ Cada recurso recebe uma requisição: a página, o `robots.txt` e cada sitemap, 
 - O texto de `<script>`, `<style>`, `<template>`, `<svg>` e `<noscript>` não entra na contagem. O de `<noscript>` não aparece para quem tem JavaScript, por isso fica de fora. O mesmo vale para a extração.
 - A extração não lê atributos como `hidden` ou CSS: texto escondido no HTML aparece na saída, como apareceria para um leitor sem navegador.
 - Tabela dentro de tabela vira texto da célula de fora.
+- Na extração, a codificação também vem só do `charset` do header `Content-Type`, com UTF-8 se ele faltar; o `<meta charset>` não é lido.
 
 ## Testes
 

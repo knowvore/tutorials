@@ -379,6 +379,60 @@ class ExtractTest(unittest.TestCase):
         self.assertEqual(report["html_sem_js"]["palavras_no_main"], 12)
 
 
+class ExtractReviewTest(unittest.TestCase):
+    """Casos da revisão da v3: HTML5 válido que a primeira versão lia errado."""
+
+    def blocks(self, html):
+        return raio_x.extract_html(html, "https://exemplo.test/pt-br/")["blocos"]
+
+    def test_li_sem_fechamento(self):
+        blocks = self.blocks("<main><ul><li>a<li>b</ul><p>depois</p></main>")
+        self.assertEqual([(b["tipo"], b["texto"]) for b in blocks],
+                         [("li", "a"), ("li", "b"), ("p", "depois")])
+
+    def test_li_sem_fechamento_aninhado(self):
+        blocks = self.blocks("<main><ol><li>um<ul><li>x<li>y</ul><li>dois</ol>"
+                             "<p>fim</p></main>")
+        self.assertEqual([(b["tipo"], b.get("nivel"), b.get("marcador"), b["texto"])
+                          for b in blocks],
+                         [("li", 1, "1.", "um"), ("li", 2, "-", "x"), ("li", 2, "-", "y"),
+                          ("li", 1, "2.", "dois"), ("p", None, None, "fim")])
+
+    def test_br_nao_quebra_bloco_nem_link(self):
+        blocks = self.blocks('<main><h1>Um<br>dois</h1>'
+                             '<p><a href="/x">um<br>link</a></p></main>')
+        self.assertEqual(blocks, [
+            {"tipo": "h1", "texto": "Um dois"},
+            {"tipo": "p", "texto": "[um link](https://exemplo.test/x)"},
+        ])
+
+    def test_br_em_pre_vira_quebra_de_linha(self):
+        blocks = self.blocks("<main><pre>a<br>b</pre></main>")
+        self.assertEqual(blocks, [{"tipo": "pre", "texto": "a\nb"}])
+
+    def test_json_ld_aninhado_e_tipo_como_iri(self):
+        raw = json.dumps({"@context": "https://schema.org", "@type": "Article",
+                          "video": {"@type": "https://schema.org/VideoObject", "name": "v"},
+                          "about": {"@type": "schema:Thing"}})
+        (item,) = raio_x.check_jsonld([raw])
+        self.assertEqual(item["tipos"], ["Article", "VideoObject", "Thing"])
+        self.assertEqual(item["faltando"],
+                         ["VideoObject.thumbnailUrl", "VideoObject.uploadDate"])
+
+    def test_tabela_markdown_e_blocos_na_celula(self):
+        report = raio_x.extract_html("<main><table><tr><th>A</th><th>B</th></tr>"
+                                     "<tr><td><p>um</p><p>dois</p></td><td>3</td></tr>"
+                                     "</table></main>")
+        self.assertEqual(report["blocos"][0]["linhas"], [["A", "B"], ["um dois", "3"]])
+        self.assertEqual(raio_x.render_block(report["blocos"][0]),
+                         "| A | B |\n| --- | --- |\n| um dois | 3 |")
+
+    def test_tabela_sem_fechamento_nao_engole_o_fim_do_main(self):
+        report = raio_x.extract_html("<body><main><table><tr><td>a</td><td>b</td>"
+                                     "</main><p>fora do main</p></body>")
+        self.assertEqual(report["blocos"], [{"tipo": "tabela", "linhas": [["a", "b"]]}])
+
+
 class CliTest(unittest.TestCase):
     def run_cli(self, argv):
         out, err = io.StringIO(), io.StringIO()

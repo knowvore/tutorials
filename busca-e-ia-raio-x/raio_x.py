@@ -344,7 +344,7 @@ HEADING_TAGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
 BLOCK_TAGS = HEADING_TAGS | {
     "p", "div", "section", "article", "main", "header", "footer", "aside", "nav",
     "blockquote", "figure", "figcaption", "pre", "ul", "ol", "li", "dl", "dt", "dd",
-    "details", "summary", "table", "caption", "form", "address", "hr", "br",
+    "details", "summary", "table", "caption", "form", "address", "hr",
 }
 # Fora de <main>/<article>, estas regiões costumam ser navegação, não conteúdo.
 CHROME_TAGS = {"nav", "header", "footer", "aside"}
@@ -353,7 +353,8 @@ JSONLD_REQUIRED = {"VideoObject": ("name", "thumbnailUrl", "uploadDate")}
 
 
 class ExtractParser(HTMLParser):
-    """Separa o HTML em blocos: títulos, parágrafos, itens de lista e tabelas.
+    """Separa o HTML em blocos: títulos (h1 a h6), parágrafos, itens de lista,
+    tabelas e blocos de código.
 
     Guarda os blocos de <main>/<article> e, à parte, os da página inteira
     sem nav/header/footer/aside, usados quando não há <main> nem <article>.
@@ -379,7 +380,7 @@ class ExtractParser(HTMLParser):
         self._buffer = []
         self._heading = None
         self._lists = []  # pilha de [tag, itens vistos]
-        self._items = []  # pilha de marcadores dos <li> abertos
+        self._items = []  # pilha de (profundidade da lista, marcador) dos <li> abertos
         self._pre = 0
         self._table = 0
         self._rows = []
@@ -425,7 +426,7 @@ class ExtractParser(HTMLParser):
         if self._heading:
             block = {"tipo": self._heading, "texto": text}
         elif self._items:
-            block = {"tipo": "li", "nivel": len(self._lists), "marcador": self._items[-1],
+            block = {"tipo": "li", "nivel": len(self._lists), "marcador": self._items[-1][1],
                      "texto": text}
         else:
             block = {"tipo": "pre" if self._pre else "p", "texto": text}
@@ -443,14 +444,18 @@ class ExtractParser(HTMLParser):
         if tag == "script" and \
                 attrs.get("type", "").split(";")[0].strip().lower() == "application/ld+json":
             self._jsonld = []
-        if tag in VOID_TAGS and tag != "br":
-            return
         if tag == "svg":
             self._svg += 1
         if tag in SKIPPED_TAGS:
             self._skip += 1
             return
         if self._skip or self._in_head:
+            return
+        if tag == "br":
+            # quebra de linha dentro do bloco, não um bloco novo
+            self._target().append("\n" if self._pre else " ")
+            return
+        if tag in VOID_TAGS:
             return
         if tag == "a":
             self._start_link(attrs.get("href", ""))
@@ -470,19 +475,32 @@ class ExtractParser(HTMLParser):
         elif tag in ("ul", "ol"):
             self._lists.append([tag, 0])
         elif tag == "li":
+            # </li> é opcional: um <li> novo fecha o anterior do mesmo nível
+            self._close_items(len(self._lists))
             marker = "-"
             if self._lists:
                 self._lists[-1][1] += 1
                 if self._lists[-1][0] == "ol":
                     marker = f"{self._lists[-1][1]}."
-            self._items.append(marker)
+            self._items.append((len(self._lists), marker))
         elif tag == "pre":
             self._pre += 1
         elif tag == "table":
             self._table = 1
             self._rows = []
 
+    def _close_items(self, depth):
+        """Fecha os <li> abertos da lista de profundidade depth e das internas."""
+        while self._items and self._items[-1][0] >= depth:
+            self._items.pop()
+
+    def _close_table(self):
+        self._table = 1
+        self._table_end("table")
+
     def _table_start(self, tag):
+        if tag in BLOCK_TAGS and self._cell is not None:
+            self._cell.append(" ")  # bloco dentro da célula: separa por espaço
         if tag == "table":
             self._table += 1  # tabela dentro de tabela vira texto da célula
         elif self._table == 1 and tag == "tr":
@@ -491,8 +509,6 @@ class ExtractParser(HTMLParser):
         elif self._table == 1 and tag in ("td", "th"):
             self._end_cell()
             self._cell = []
-        elif tag == "br" and self._cell is not None:
-            self._cell.append(" ")
 
     def handle_endtag(self, tag):
         if tag == "head":
@@ -513,6 +529,8 @@ class ExtractParser(HTMLParser):
         if tag == "a":
             self._end_link()
             return
+        if self._table and tag in ("main", "article", "body"):
+            self._close_table()  # tabela sem </table> não engole o fim do <main>
         if self._table:
             self._table_end(tag)
             return
@@ -525,13 +543,16 @@ class ExtractParser(HTMLParser):
         elif tag in HEADING_TAGS:
             self._heading = None
         elif tag in ("ul", "ol") and self._lists:
+            self._close_items(len(self._lists))
             self._lists.pop()
-        elif tag == "li" and self._items:
-            self._items.pop()
+        elif tag == "li":
+            self._close_items(len(self._lists))
         elif tag == "pre" and self._pre:
             self._pre -= 1
 
     def _table_end(self, tag):
+        if tag in BLOCK_TAGS and self._cell is not None:
+            self._cell.append(" ")
         if tag == "table":
             self._table -= 1
             if not self._table:
@@ -575,25 +596,33 @@ class ExtractParser(HTMLParser):
     def close(self):
         super().close()
         if self._table:
-            self._table = 1
-            self._table_end("table")
+            self._close_table()
         self._flush()
 
 
 def _jsonld_items(data):
-    """Objetos de primeiro nível de um JSON-LD, abrindo listas e @graph."""
-    items = data if isinstance(data, list) else [data]
-    for item in items:
-        if isinstance(item, dict):
-            yield item
-            if "@graph" in item:
-                yield from _jsonld_items(item["@graph"])
+    """Todos os objetos de um JSON-LD, em profundidade: listas, @graph e
+    objetos aninhados, como o VideoObject dentro de Article.video."""
+    if isinstance(data, list):
+        for value in data:
+            yield from _jsonld_items(value)
+    elif isinstance(data, dict):
+        yield data
+        for value in data.values():
+            yield from _jsonld_items(value)
+
+
+def _short_type(name):
+    """'https://schema.org/VideoObject' e 'schema:VideoObject' viram 'VideoObject'."""
+    for sep in ("/", "#", ":"):
+        name = name.rstrip(sep).rsplit(sep, 1)[-1]
+    return name
 
 
 def _types_of(item):
     kind = item.get("@type")
-    return [name for name in (kind if isinstance(kind, list) else [kind])
-            if isinstance(name, str)]
+    return [_short_type(name) for name in (kind if isinstance(kind, list) else [kind])
+            if isinstance(name, str) and name.strip()]
 
 
 def check_jsonld(raw_blocks):
@@ -673,7 +702,10 @@ def render_block(block):
     if kind == "li":
         return "  " * max(block["nivel"] - 1, 0) + block["marcador"] + " " + block["texto"]
     if kind == "tabela":
-        return "\n".join("| " + " | ".join(row) + " |" for row in block["linhas"])
+        rows = ["| " + " | ".join(row) + " |" for row in block["linhas"]]
+        # linha separadora depois da primeira, como numa tabela Markdown
+        rows.insert(1, "|" + " --- |" * len(block["linhas"][0]))
+        return "\n".join(rows)
     if kind == "pre":
         return "\n".join("    " + line for line in block["texto"].splitlines())
     return block["texto"]

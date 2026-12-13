@@ -49,6 +49,7 @@ One request per resource: the page, `robots.txt`, and each sitemap, up to 20. Be
 - Text inside `<script>`, `<style>`, `<template>`, `<svg>`, and `<noscript>` is not counted, in either mode.
 - Extraction does not read `hidden` attributes or CSS: text hidden in the HTML shows up, as it would for a reader without a browser.
 - A table nested in a table becomes text of the outer cell.
+- Extraction also takes the encoding only from the `Content-Type` `charset`, falling back to UTF-8; `<meta charset>` is not read.
 
 ## Tests
 
