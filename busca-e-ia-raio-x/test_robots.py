@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import pathlib
+import time
 import unittest
 import urllib.error
 
@@ -119,6 +120,52 @@ class RuleTest(unittest.TestCase):
         self.assertEqual(raio_x.path_of("pt-br/"), "/pt-br/")
 
 
+class ReviewFixesTest(unittest.TestCase):
+    def test_muitos_asteriscos_em_tempo_linear(self):
+        pattern = "/" + "*a" * 30 + "*b"
+        path = "/" + "a" * 200
+        start = time.perf_counter()
+        self.assertFalse(raio_x.rule_matches(pattern, path))
+        self.assertTrue(raio_x.rule_matches(pattern, path + "b"))
+        self.assertLess(time.perf_counter() - start, 1.0)
+
+    def test_cifrao_e_prefixo(self):
+        self.assertTrue(raio_x.rule_matches("/a*c$", "/abc"))
+        self.assertFalse(raio_x.rule_matches("/a*c$", "/abcd"))
+        self.assertTrue(raio_x.rule_matches("/a*c", "/abcd"))
+        self.assertTrue(raio_x.rule_matches("/", "/qualquer"))
+
+    def test_user_agent_com_versao_casa_pelo_token(self):
+        groups, _ = raio_x.parse_robots("User-agent: GPTBot/1.1\nDisallow: /\n")
+        self.assertEqual(groups[0]["agentes"], ["gptbot"])
+
+    def test_quebra_de_linha_so_cr_lf_crlf(self):
+        groups, _ = raio_x.parse_robots("User-agent: *\rDisallow: /a\r\nAllow: /b x\n")
+        self.assertEqual(groups[0]["regras"], [("disallow", "/a", 2), ("allow", "/b x", 3)])
+
+    def test_qualquer_2xx_e_sucesso(self):
+        _, result = verdict("GPTBot", "/", "User-agent: *\nDisallow: /\n", 203)
+        self.assertFalse(result["liberado"])
+        self.assertEqual(result["regra"], "disallow: /")
+
+    def test_corte_de_500_kib_no_fim_da_linha(self):
+        # A linha "Disallow: /privado/" atravessa o limite. Cortada no byte,
+        # sobraria "Disallow: /", que bloquearia tudo.
+        head = "User-agent: *\n"
+        cut = "Disallow: /"
+        size = raio_x.ROBOTS_PARSE_LIMIT - len(head) - len(cut)
+        filler = "#" * (size - 1) + "\n"
+        body = (head + filler + cut + "privado/\n").encode()
+        report = raio_x.check_robots("https://exemplo.test/", ["/x"], local_bytes=body)
+        self.assertTrue(report["robos"][0]["caminhos"][0]["liberado"])
+        self.assertTrue(any("KiB" in warning for warning in report["avisos"]))
+
+    def test_arquivo_local_que_nao_e_utf8(self):
+        body = "User-agent: *\nDisallow: /caf\xe9/\n".encode("latin-1")
+        report = raio_x.check_robots("https://exemplo.test/", ["/x"], local_bytes=body)
+        self.assertTrue(any("UTF-8" in warning for warning in report["avisos"]))
+
+
 class StatusTest(unittest.TestCase):
     def test_4xx_libera_tudo(self):
         _, result = verdict("GPTBot", "/", "", 404)
@@ -151,7 +198,7 @@ class CheckRobotsTest(unittest.TestCase):
         report = raio_x.check_robots("https://exemplo.test/privado/x", fetcher=self.fetcher)
         self.assertEqual(self.calls, ["https://exemplo.test/robots.txt"])
         self.assertEqual(report["caminhos"], ["/privado/x"])
-        self.assertEqual(len(report["robos"]), 15)
+        self.assertEqual(len(report["robos"]), 17)
         self.assertEqual({bot["categoria"] for bot in report["robos"]},
                          {"busca", "usuario", "treinamento"})
 
@@ -203,6 +250,22 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertNotIn("BLOQUEADO", out)
         self.assertIn("Sitemap: https://exemplo.test/sitemap.xml", out)
+
+    def test_arquivo_local_inexistente(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code, _ = self.run_cli("https://exemplo.test/", "--robots-arquivo",
+                                   str(FIXTURES / "nao-existe.txt"))
+        self.assertEqual(code, 2)
+        self.assertIn("Não consegui ler", err.getvalue())
+
+    def test_arquivo_local_latin1_sem_traceback(self):
+        path = FIXTURES / "robots-latin1.txt"
+        code, out = self.run_cli("https://exemplo.test/", "--robots-arquivo", str(path),
+                                 "--caminho", "/privado/")
+        self.assertEqual(code, 0)
+        self.assertIn("UTF-8", out)
+        self.assertIn("BLOQUEADO", out)
 
 
 if __name__ == "__main__":

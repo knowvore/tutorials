@@ -34,10 +34,10 @@ Sem `--caminho`, o caminho testado é o da URL. `--caminho` aceita caminho (`/bl
 
 O Raio-X segue o [RFC 9309](https://www.rfc-editor.org/rfc/rfc9309.html), o padrão do robots.txt:
 
-- **Grupo.** Vale o grupo com o nome do robô, comparado sem diferenciar maiúsculas. Vários grupos com o mesmo nome se juntam. Sem grupo próprio, vale o `*`. Sem `*`, não há regra e tudo está liberado. Duas exceções documentadas pelas empresas: o `Applebot` segue o grupo `Googlebot` se não houver um `Applebot`, e o `bingbot` segue o `msnbot` antes do `*`. Nenhum outro robô herda grupo de outro: `Applebot-Extended` não herda de `Applebot`.
+- **Grupo.** Vale o grupo com o nome do robô, comparado sem diferenciar maiúsculas. Conta só o token de produto: `User-agent: GPTBot/1.1` vale para `GPTBot`. Vários grupos com o mesmo nome se juntam. Sem grupo próprio, vale o `*`. Sem `*`, não há regra e tudo está liberado. Duas exceções documentadas pelas empresas: o `Applebot` segue o grupo `Googlebot` se não houver um `Applebot`, e o `bingbot` segue o `msnbot` antes do `*`. Nenhum outro robô herda grupo de outro: `Applebot-Extended` não herda de `Applebot`.
 - **Regra.** Entre os `Allow` e `Disallow` do grupo que casam com o caminho, vence o mais longo. No empate, `Allow` vence. `Disallow:` vazio não bloqueia nada. O próprio `/robots.txt` está sempre liberado.
 - **Caracteres especiais.** `*` casa com qualquer sequência e `$` marca o fim do caminho. A comparação diferencia maiúsculas no caminho e normaliza a codificação: `%7E` e `~` são iguais, `é` e `%C3%A9` também.
-- **Resposta HTTP.** 4xx (por exemplo, 404) quer dizer robots.txt indisponível, e o RFC permite acessar tudo. 5xx ou falha de rede quer dizer inalcançável, e o RFC manda tratar tudo como bloqueado. Lê até 500 KiB, o mínimo que o RFC exige de um robô.
+- **Resposta HTTP.** Qualquer 2xx é sucesso. 4xx (por exemplo, 404) quer dizer robots.txt indisponível, e o RFC permite acessar tudo. 5xx ou falha de rede quer dizer inalcançável, e o RFC manda tratar tudo como bloqueado. Lê até 500 KiB, o mínimo que o RFC exige de um robô, cortando no fim da última linha inteira; vale também para `--robots-arquivo`. As linhas terminam só em CR, LF ou CRLF. Arquivo que não é UTF-8 é lido com os bytes inválidos trocados, e a saída avisa.
 
 A saída tem uma linha por robô e caminho, com `liberado` ou `BLOQUEADO` e o motivo: o grupo usado, a regra e a linha, ou "nenhuma regra casa".
 
@@ -49,19 +49,21 @@ Tokens conferidos nas páginas oficiais em 14/12/2026. A lista está em `BOTS`, 
 |---|---|---|---|---|
 | `Googlebot` | Google | Busca | Rastreador da Busca do Google | [Google, rastreadores comuns](https://developers.google.com/search/docs/crawling-indexing/google-common-crawlers) |
 | `bingbot` | Microsoft | Busca | Com grupo `bingbot`, ignora os demais; sem ele, usa o de `msnbot` e depois o `*` | [Bing Webmaster Blog, 03/05/2012](https://blogs.bing.com/webmaster/May-2012/To-crawl-or-not-to-crawl,-that-is-BingBot-s-questi/) (página atual de ajuda do Bing: *não conferido*) |
-| `OAI-SearchBot` | OpenAI | Busca | Sites bloqueados não aparecem nas respostas de busca do ChatGPT | [OpenAI, crawlers](https://developers.openai.com/api/docs/bots) |
+| `OAI-SearchBot` | OpenAI | Busca | Sites bloqueados não aparecem nas respostas de busca do ChatGPT; links de navegação ainda podem aparecer | [OpenAI, crawlers](https://developers.openai.com/api/docs/bots) |
 | `Claude-SearchBot` | Anthropic | Busca | Melhora a qualidade da busca; os robôs da Anthropic respeitam o robots.txt | [Anthropic](https://support.claude.com/en/articles/8896518-does-anthropic-crawl-data-from-the-web-and-how-can-site-owners-block-the-crawler) |
 | `PerplexityBot` | Perplexity | Busca | Mostra e linka sites nos resultados; não coleta para treinar modelos | [Perplexity, crawlers](https://docs.perplexity.ai/guides/bots) |
 | `Applebot` | Apple | Busca | Busca do Spotlight, Siri e Safari; sem regras para `Applebot`, segue as de `Googlebot`; os dados podem treinar modelos da Apple | [Apple, sobre o Applebot](https://support.apple.com/en-us/119829) |
+| `Meta-WebIndexer` | Meta | Busca | Melhora a qualidade e a precisão da busca com IA da Meta; liberar ajuda a Meta a citar e linkar o site | [Meta, web crawlers](https://developers.facebook.com/docs/sharing/webmasters/web-crawlers/) |
 | `ChatGPT-User` | OpenAI | Acionado por usuário | Visita pedida por uma pessoa; as regras do robots.txt "may not apply" | [OpenAI, crawlers](https://developers.openai.com/api/docs/bots) |
 | `Claude-User` | Anthropic | Acionado por usuário | Busca a página quando alguém pergunta ao Claude; bloquear pode reduzir a visibilidade nas buscas feitas por usuários | [Anthropic](https://support.claude.com/en/articles/8896518-does-anthropic-crawl-data-from-the-web-and-how-can-site-owners-block-the-crawler) |
 | `Perplexity-User` | Perplexity | Acionado por usuário | "generally ignores robots.txt rules" | [Perplexity, crawlers](https://docs.perplexity.ai/guides/bots) |
+| `meta-externalfetcher` | Meta | Acionado por usuário | Busca links a pedido de uma pessoa, para recursos de agentes; "may bypass robots.txt rules" | [Meta, web crawlers](https://developers.facebook.com/docs/sharing/webmasters/web-crawlers/) |
 | `GPTBot` | OpenAI | Treinamento | Disallow indica que o conteúdo não deve ser usado para treinar modelos | [OpenAI, crawlers](https://developers.openai.com/api/docs/bots) |
 | `ClaudeBot` | Anthropic | Treinamento | Bloquear exclui o material futuro do site do treinamento; aceita `Crawl-delay` | [Anthropic](https://support.claude.com/en/articles/8896518-does-anthropic-crawl-data-from-the-web-and-how-can-site-owners-block-the-crawler) |
 | `Google-Extended` | Google | Treinamento | Token de controle, sem user agent HTTP próprio; não é sinal de ranking nem afeta a inclusão na Busca | [Google, controles de IA generativa](https://developers.google.com/search/docs/fundamentals/gen-ai-controls) e [rastreadores comuns](https://developers.google.com/search/docs/crawling-indexing/google-common-crawlers) |
 | `Applebot-Extended` | Apple | Treinamento | Não rastreia; decide se o que o `Applebot` coletou treina modelos; não afeta a busca | [Apple, sobre o Applebot](https://support.apple.com/en-us/119829) |
 | `meta-externalagent` | Meta | Treinamento | Treina modelos ou indexa conteúdo para produtos; a Meta guarda o robots.txt por até 24 h | [Meta, web crawlers](https://developers.facebook.com/docs/sharing/webmasters/web-crawlers/) |
-| `CCBot` | Common Crawl | Treinamento | A página orienta bloquear com `User-agent: CCBot`; o acervo é aberto e muito usado em IA | [Common Crawl, CCBot](https://commoncrawl.org/ccbot) |
+| `CCBot` | Common Crawl | Treinamento | A página orienta bloquear com `User-agent: CCBot`. Acervo aberto usado por terceiros, inclusive para IA; as páginas do Common Crawl citam pesquisa, não afirmam treino | [Common Crawl, CCBot](https://commoncrawl.org/ccbot) e [página inicial](https://commoncrawl.org/) |
 
 ### O que a matriz não diz
 
@@ -87,6 +89,7 @@ Cada recurso recebe uma requisição: a página, o `robots.txt` e cada sitemap, 
 - A codificação vem do `charset` do header `Content-Type`. Sem ele, usa UTF-8. O `<meta charset>` não é lido.
 - Sitemaps `.gz` não são lidos; a saída avisa.
 - No sitemap, só contam os `<loc>` de `<url>` e `<sitemap>` do protocolo. Extensões como `image:loc` ficam de fora.
+- No `--robots`, caracteres reservados não são codificados antes da comparação. O RFC 9309 mostra que a regra `/foo/bar?baz=https://foo.bar` deve casar com `/foo/bar?baz=https%3A%2F%2Ffoo.bar`; o Raio-X compara `:` e `/` como estão e não casa esse par. Só caracteres não reservados codificados (`%7E` e `~`) e bytes fora do ASCII são normalizados.
 - O texto de `<script>`, `<style>`, `<template>`, `<svg>` e `<noscript>` não entra na contagem. O de `<noscript>` não aparece para quem tem JavaScript, por isso fica de fora.
 
 ## Testes

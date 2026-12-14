@@ -310,7 +310,7 @@ BOTS = [
      "nota": "Sem grupo bingbot, segue o de msnbot e depois o *."},
     {"token": "OAI-SearchBot", "empresa": "OpenAI", "categoria": "busca",
      "fonte": "https://developers.openai.com/api/docs/bots",
-     "nota": "Bloqueado, o site não aparece nas respostas de busca do ChatGPT."},
+     "nota": "Bloqueado, o site não aparece nas respostas de busca do ChatGPT; links de navegação ainda podem aparecer."},
     {"token": "Claude-SearchBot", "empresa": "Anthropic", "categoria": "busca",
      "fonte": "https://support.claude.com/en/articles/8896518-does-anthropic-crawl-data-from-the-web-and-how-can-site-owners-block-the-crawler",
      "nota": "Melhora a qualidade da busca; a Anthropic diz que seus robôs respeitam o robots.txt."},
@@ -320,6 +320,9 @@ BOTS = [
     {"token": "Applebot", "empresa": "Apple", "categoria": "busca",
      "fonte": "https://support.apple.com/en-us/119829",
      "nota": "Sem grupo Applebot, segue o de Googlebot. O que coleta também pode treinar modelos da Apple."},
+    {"token": "Meta-WebIndexer", "empresa": "Meta", "categoria": "busca",
+     "fonte": "https://developers.facebook.com/docs/sharing/webmasters/web-crawlers/",
+     "nota": "Melhora os resultados da busca com IA da Meta; liberado, ajuda a Meta a citar e linkar o site."},
     {"token": "ChatGPT-User", "empresa": "OpenAI", "categoria": "usuario",
      "fonte": "https://developers.openai.com/api/docs/bots",
      "nota": "Visita pedida por uma pessoa; a OpenAI diz que as regras podem não se aplicar."},
@@ -329,6 +332,9 @@ BOTS = [
     {"token": "Perplexity-User", "empresa": "Perplexity", "categoria": "usuario",
      "fonte": "https://docs.perplexity.ai/guides/bots",
      "nota": "Visita pedida por uma pessoa; a Perplexity diz que em geral ignora o robots.txt."},
+    {"token": "meta-externalfetcher", "empresa": "Meta", "categoria": "usuario",
+     "fonte": "https://developers.facebook.com/docs/sharing/webmasters/web-crawlers/",
+     "nota": "Busca um link a pedido de uma pessoa; a Meta diz que pode contornar o robots.txt."},
     {"token": "GPTBot", "empresa": "OpenAI", "categoria": "treinamento",
      "fonte": "https://developers.openai.com/api/docs/bots",
      "nota": "Disallow indica que o conteúdo não deve ser usado para treinar modelos."},
@@ -346,13 +352,16 @@ BOTS = [
      "nota": "Treina modelos e indexa conteúdo. A Meta guarda o robots.txt por até 24 h."},
     {"token": "CCBot", "empresa": "Common Crawl", "categoria": "treinamento",
      "fonte": "https://commoncrawl.org/ccbot",
-     "nota": "Acervo aberto de rastreamento, muito usado para treinar modelos."},
+     "nota": "Acervo aberto usado por terceiros, inclusive para IA; a página não diz que treina modelos."},
 ]
 CATEGORIES = (("busca", "Busca"), ("usuario", "Acionados por usuário"),
               ("treinamento", "Treinamento"))
 # Grupo que a própria empresa diz usar quando o robô não tem grupo dele.
 FALLBACKS = {"applebot": ("googlebot",), "bingbot": ("msnbot",)}
 ROBOTS_PARSE_LIMIT = 500 * 1024  # o RFC 9309 pede que se leia ao menos isto
+LINE_BREAK = re.compile(r"\r\n|\r|\n")
+# "GPTBot/1.1" casa como "gptbot": o nome do robô é só o token de produto.
+PRODUCT_TOKEN = re.compile(r"[A-Za-z_-]+")
 UNRESERVED = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
 
 
@@ -365,7 +374,7 @@ def parse_robots(text):
     """
     groups, sitemaps = [], []
     current, collecting_agents = None, False
-    for number, raw in enumerate(text.splitlines(), 1):
+    for number, raw in enumerate(LINE_BREAK.split(text), 1):
         if number == 1:
             raw = raw.lstrip("﻿")
         line = raw.split("#", 1)[0].strip()
@@ -378,7 +387,8 @@ def parse_robots(text):
                 current = {"agentes": [], "linha": number, "regras": []}
                 groups.append(current)
                 collecting_agents = True
-            current["agentes"].append(value.lower())
+            token = PRODUCT_TOKEN.match(value)
+            current["agentes"].append(token.group(0).lower() if token else value.lower())
         elif key in ("allow", "disallow"):
             collecting_agents = False
             if current is not None:
@@ -425,11 +435,21 @@ def _is_hex(pair):
 
 def rule_matches(pattern, path):
     """Casa um padrão de Allow/Disallow com um caminho: * é qualquer coisa, $ é o fim."""
+    # Conjunto de posições possíveis no caminho, como no parser de referência
+    # do Google: tempo linear no tamanho do padrão vezes o do caminho, sem
+    # o retrocesso exponencial de uma expressão regular com muitos *.
     anchored = pattern.endswith("$")
     if anchored:
         pattern = pattern[:-1]
-    regex = "".join(".*" if char == "*" else re.escape(char) for char in pattern)
-    return re.match(regex + (r"\Z" if anchored else ""), path) is not None
+    positions = [0]
+    for char in pattern:
+        if char == "*":
+            positions = list(range(positions[0], len(path) + 1))
+        else:
+            positions = [pos + 1 for pos in positions if pos < len(path) and path[pos] == char]
+        if not positions:
+            return False
+    return len(path) in positions if anchored else True
 
 
 def path_of(value):
@@ -465,8 +485,9 @@ def decide(rules, path):
 
 def robots_verdicts(text, paths, status=200):
     """Monta a matriz robô x caminho para um robots.txt já lido."""
-    groups, sitemaps = parse_robots(text) if status == 200 else ([], [])
-    if status == 200:
+    ok = status is not None and 200 <= status < 300
+    groups, sitemaps = parse_robots(text) if ok else ([], [])
+    if ok:
         situation = None
     elif status is not None and 400 <= status < 500:
         situation = f"HTTP {status}: robots.txt indisponível; o RFC 9309 permite acessar tudo"
@@ -505,13 +526,31 @@ def robots_verdicts(text, paths, status=200):
     return {"grupos": len(groups), "sitemaps": sitemaps, "situacao": situation, "robos": bots}
 
 
-def check_robots(url, paths=None, fetcher=None, local_text=None):
+def read_robots_body(body, warnings):
+    """Corta em ROBOTS_PARSE_LIMIT, no fim da última linha inteira, e decodifica."""
+    if len(body) > ROBOTS_PARSE_LIMIT:
+        warnings.append(f"maior que {ROBOTS_PARSE_LIMIT // 1024} KiB; lido só o começo")
+        body = body[:ROBOTS_PARSE_LIMIT]
+        end = max(body.rfind(b"\n"), body.rfind(b"\r"))
+        if end >= 0:
+            body = body[:end + 1]
+    try:
+        return body.decode("utf-8")
+    except UnicodeDecodeError:
+        warnings.append("não é UTF-8 válido; bytes inválidos trocados por \ufffd")
+        return body.decode("utf-8", "replace")
+
+
+def check_robots(url, paths=None, fetcher=None, local_text=None, local_bytes=None):
     """Lê o robots.txt da origem de url (ou um arquivo local) e monta a matriz."""
     origin = "{0.scheme}://{0.netloc}".format(urllib.parse.urlsplit(url))
     paths = paths or [path_of(url)]
     warnings = []
     if local_text is not None:
-        status, source, text = 200, "arquivo local", local_text
+        local_bytes = local_text.encode("utf-8")
+    if local_bytes is not None:
+        status, source = 200, "arquivo local"
+        text = read_robots_body(local_bytes, warnings)
     else:
         fetcher = fetcher or fetch
         status, final_url, _, body = safe_fetch(fetcher, origin + "/robots.txt", warnings)
@@ -519,10 +558,7 @@ def check_robots(url, paths=None, fetcher=None, local_text=None):
         if status is not None and 300 <= status < 400:
             warnings.append(f"redirecionamento sem fim (HTTP {status}); tratado como indisponível")
             status = 404
-        if len(body) > ROBOTS_PARSE_LIMIT and status == 200:
-            warnings.append(f"maior que {ROBOTS_PARSE_LIMIT // 1024} KiB; lido só o começo")
-            body = body[:ROBOTS_PARSE_LIMIT]
-        text = body.decode("utf-8", "replace")
+        text = read_robots_body(body, warnings) if status and 200 <= status < 300 else ""
     report = {"raio_x": VERSION, "url": url, "robots_txt": origin + "/robots.txt",
               "lido_de": source, "status": status, "caminhos": paths, "avisos": warnings}
     report.update(robots_verdicts(text, paths, status))
@@ -551,7 +587,7 @@ def render_robots(report):
             for index, result in enumerate(bot["caminhos"]):
                 name = bot["token"] if index == 0 else ""
                 verdict = "liberado " if result["liberado"] else "BLOQUEADO"
-                lines.append(f"  {name:<19}{result['caminho']:<{width}}  {verdict}  {result['motivo']}")
+                lines.append(f"  {name:<21}{result['caminho']:<{width}}  {verdict}  {result['motivo']}")
     lines += ["", "Notas (fontes oficiais no README):"]
     for bot in report["robos"]:
         lines.append(f"  {bot['token']}: {bot['nota']}")
@@ -680,8 +716,13 @@ def main(argv=None):
         if robots:
             local = None
             if args.robots_arquivo:
-                local = pathlib.Path(args.robots_arquivo).read_text(encoding="utf-8-sig")
-            report = check_robots(args.url, [path_of(item) for item in args.caminho or []], local_text=local)
+                try:
+                    local = pathlib.Path(args.robots_arquivo).read_bytes()
+                except OSError as error:
+                    print(f"Não consegui ler {args.robots_arquivo}: {error}", file=sys.stderr)
+                    return 2
+            report = check_robots(args.url, [path_of(item) for item in args.caminho or []],
+                                  local_bytes=local)
         else:
             report = analyze(args.url)
     except NETWORK_ERRORS as error:
