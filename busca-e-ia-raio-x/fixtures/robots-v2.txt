@@ -1,0 +1,30 @@
+﻿# Fixture do Raio-X v2: cada bloco testa uma regra do RFC 9309.
+User-agent: *
+Disallow: /privado/
+Allow: /privado/publico.html
+Disallow: /*.pdf$
+Disallow:
+
+User-agent: GPTBot
+User-agent: CCBot   # dois robôs no mesmo grupo
+Disallow: /
+
+user-agent: googlebot
+Disallow: /rascunhos/
+Allow: /rascunhos/
+
+User-agent: Googlebot
+Disallow: /busca
+
+User-agent: ClaudeBot
+Crawl-delay: 1
+Disallow: /a
+Allow: /a$
+Disallow: /caf%C3%A9/
+Allow: /%7Eana/
+Disallow: /~ana/privado
+
+User-agent: OAI-SearchBot
+Disallow:
+
+Sitemap: https://exemplo.test/sitemap-index.xml

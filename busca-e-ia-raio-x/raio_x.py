@@ -1,13 +1,18 @@
-"""Raio-X v1: o que um robô vê numa URL, sem navegador e sem JavaScript.
+"""Raio-X v2: o que um robô vê numa URL, sem navegador e sem JavaScript.
 
 Para uma URL, mostra o status HTTP, o canonical, o meta robots e o header
 X-Robots-Tag, se a URL está no sitemap e se o texto principal chega no HTML.
+Com --robots, lê o robots.txt e diz, para cada robô conhecido de busca, de
+acesso pedido por usuário e de treinamento, se cada caminho está liberado ou
+bloqueado e qual regra decidiu (RFC 9309).
 Usa só a biblioteca padrão do Python.
 """
 
 import argparse
 import http.client
 import json
+import pathlib
+import re
 import sys
 import urllib.error
 import urllib.parse
@@ -15,8 +20,8 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 
-VERSION = "1"
-USER_AGENT = "KnowvoreRaioX/1 (+https://knowvore.com)"
+VERSION = "2"
+USER_AGENT = "KnowvoreRaioX/2 (+https://knowvore.com)"
 TIMEOUT = 10  # segundos por operação de socket, não pelo download inteiro
 MAX_BYTES = 5 * 1024 * 1024
 MAX_SITEMAPS = 20
@@ -292,6 +297,270 @@ def check_sitemap(url, fetcher):
     return result
 
 
+# --- robots.txt (v2): quem pode ler cada caminho -----------------------------
+
+# Robôs conhecidos. "fonte" é a documentação oficial de cada empresa, aberta em
+# 14/12/2026; "nota" resume o que ela diz sobre o robots.txt.
+BOTS = [
+    {"token": "Googlebot", "empresa": "Google", "categoria": "busca",
+     "fonte": "https://developers.google.com/search/docs/crawling-indexing/google-common-crawlers",
+     "nota": "Rastreador da Busca do Google."},
+    {"token": "bingbot", "empresa": "Microsoft", "categoria": "busca",
+     "fonte": "https://blogs.bing.com/webmaster/May-2012/To-crawl-or-not-to-crawl,-that-is-BingBot-s-questi/",
+     "nota": "Sem grupo bingbot, segue o de msnbot e depois o *."},
+    {"token": "OAI-SearchBot", "empresa": "OpenAI", "categoria": "busca",
+     "fonte": "https://developers.openai.com/api/docs/bots",
+     "nota": "Bloqueado, o site não aparece nas respostas de busca do ChatGPT."},
+    {"token": "Claude-SearchBot", "empresa": "Anthropic", "categoria": "busca",
+     "fonte": "https://support.claude.com/en/articles/8896518-does-anthropic-crawl-data-from-the-web-and-how-can-site-owners-block-the-crawler",
+     "nota": "Melhora a qualidade da busca; a Anthropic diz que seus robôs respeitam o robots.txt."},
+    {"token": "PerplexityBot", "empresa": "Perplexity", "categoria": "busca",
+     "fonte": "https://docs.perplexity.ai/guides/bots",
+     "nota": "Mostra e linka sites nos resultados; a Perplexity diz que não treina modelos com ele."},
+    {"token": "Applebot", "empresa": "Apple", "categoria": "busca",
+     "fonte": "https://support.apple.com/en-us/119829",
+     "nota": "Sem grupo Applebot, segue o de Googlebot. O que coleta também pode treinar modelos da Apple."},
+    {"token": "ChatGPT-User", "empresa": "OpenAI", "categoria": "usuario",
+     "fonte": "https://developers.openai.com/api/docs/bots",
+     "nota": "Visita pedida por uma pessoa; a OpenAI diz que as regras podem não se aplicar."},
+    {"token": "Claude-User", "empresa": "Anthropic", "categoria": "usuario",
+     "fonte": "https://support.claude.com/en/articles/8896518-does-anthropic-crawl-data-from-the-web-and-how-can-site-owners-block-the-crawler",
+     "nota": "Visita pedida por uma pessoa; a Anthropic diz que seus robôs respeitam o robots.txt."},
+    {"token": "Perplexity-User", "empresa": "Perplexity", "categoria": "usuario",
+     "fonte": "https://docs.perplexity.ai/guides/bots",
+     "nota": "Visita pedida por uma pessoa; a Perplexity diz que em geral ignora o robots.txt."},
+    {"token": "GPTBot", "empresa": "OpenAI", "categoria": "treinamento",
+     "fonte": "https://developers.openai.com/api/docs/bots",
+     "nota": "Disallow indica que o conteúdo não deve ser usado para treinar modelos."},
+    {"token": "ClaudeBot", "empresa": "Anthropic", "categoria": "treinamento",
+     "fonte": "https://support.claude.com/en/articles/8896518-does-anthropic-crawl-data-from-the-web-and-how-can-site-owners-block-the-crawler",
+     "nota": "Bloqueado, o material futuro do site sai do treinamento. Aceita Crawl-delay."},
+    {"token": "Google-Extended", "empresa": "Google", "categoria": "treinamento",
+     "fonte": "https://developers.google.com/search/docs/fundamentals/gen-ai-controls",
+     "nota": "Não é um rastreador: é um token de controle. Não afeta a Busca."},
+    {"token": "Applebot-Extended", "empresa": "Apple", "categoria": "treinamento",
+     "fonte": "https://support.apple.com/en-us/119829",
+     "nota": "Não rastreia: controla se o que o Applebot coletou treina modelos. Não afeta a busca."},
+    {"token": "meta-externalagent", "empresa": "Meta", "categoria": "treinamento",
+     "fonte": "https://developers.facebook.com/docs/sharing/webmasters/web-crawlers/",
+     "nota": "Treina modelos e indexa conteúdo. A Meta guarda o robots.txt por até 24 h."},
+    {"token": "CCBot", "empresa": "Common Crawl", "categoria": "treinamento",
+     "fonte": "https://commoncrawl.org/ccbot",
+     "nota": "Acervo aberto de rastreamento, muito usado para treinar modelos."},
+]
+CATEGORIES = (("busca", "Busca"), ("usuario", "Acionados por usuário"),
+              ("treinamento", "Treinamento"))
+# Grupo que a própria empresa diz usar quando o robô não tem grupo dele.
+FALLBACKS = {"applebot": ("googlebot",), "bingbot": ("msnbot",)}
+ROBOTS_PARSE_LIMIT = 500 * 1024  # o RFC 9309 pede que se leia ao menos isto
+UNRESERVED = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+
+
+def parse_robots(text):
+    """Lê um robots.txt. Devolve (grupos, sitemaps).
+
+    Cada grupo tem os user agents em minúsculas, a linha onde começa e as
+    regras (tipo, padrão, linha). Linhas seguidas de User-agent formam um
+    grupo só; o primeiro User-agent depois de uma regra abre outro.
+    """
+    groups, sitemaps = [], []
+    current, collecting_agents = None, False
+    for number, raw in enumerate(text.splitlines(), 1):
+        if number == 1:
+            raw = raw.lstrip("﻿")
+        line = raw.split("#", 1)[0].strip()
+        key, sep, value = line.partition(":")
+        if not sep:
+            continue
+        key, value = key.strip().lower(), value.strip()
+        if key == "user-agent":
+            if not collecting_agents:
+                current = {"agentes": [], "linha": number, "regras": []}
+                groups.append(current)
+                collecting_agents = True
+            current["agentes"].append(value.lower())
+        elif key in ("allow", "disallow"):
+            collecting_agents = False
+            if current is not None:
+                current["regras"].append((key, value, number))
+        elif key == "sitemap" and value:
+            sitemaps.append(value)
+    return groups, sitemaps
+
+
+def select_groups(groups, token):
+    """Escolhe os grupos que valem para o robô.
+
+    Primeiro o grupo com o nome do robô (todos os que tiverem o nome se
+    juntam, como manda o RFC 9309); depois o grupo que a empresa diz usar
+    como alternativa; por fim o '*'. Devolve (nome que casou, grupos).
+    """
+    token = token.lower()
+    for name in (token, *FALLBACKS.get(token, ()), "*"):
+        matched = [group for group in groups if name in group["agentes"]]
+        if matched:
+            return name, matched
+    return None, []
+
+
+def normalize_path(value):
+    """Codifica o que não é ASCII e decodifica %XX de caracteres não reservados."""
+    data = value.encode("utf-8")
+    out, i = [], 0
+    while i < len(data):
+        byte = data[i]
+        if byte == 0x25 and i + 2 < len(data) and _is_hex(data[i + 1:i + 3]):
+            code = int(data[i + 1:i + 3], 16)
+            out.append(chr(code) if code in UNRESERVED else "%" + data[i + 1:i + 3].decode().upper())
+            i += 3
+            continue
+        out.append(chr(byte) if byte < 0x80 and byte > 0x20 else f"%{byte:02X}")
+        i += 1
+    return "".join(out)
+
+
+def _is_hex(pair):
+    return len(pair) == 2 and all(c in b"0123456789abcdefABCDEF" for c in pair)
+
+
+def rule_matches(pattern, path):
+    """Casa um padrão de Allow/Disallow com um caminho: * é qualquer coisa, $ é o fim."""
+    anchored = pattern.endswith("$")
+    if anchored:
+        pattern = pattern[:-1]
+    regex = "".join(".*" if char == "*" else re.escape(char) for char in pattern)
+    return re.match(regex + (r"\Z" if anchored else ""), path) is not None
+
+
+def path_of(value):
+    """Caminho e query de uma URL ou de um caminho digitado."""
+    parts = urllib.parse.urlsplit(value)
+    if parts.scheme or parts.netloc:
+        path = parts.path or "/"
+        return path + ("?" + parts.query if parts.query else "")
+    return value if value.startswith("/") else "/" + value
+
+
+def decide(rules, path):
+    """Aplica as regras ao caminho. Devolve (liberado, regra ou None).
+
+    Vence a regra que casa com mais caracteres; no empate, Allow vence.
+    Sem regra que case, está liberado. Disallow vazio não bloqueia nada.
+    """
+    target = normalize_path(path)
+    best, best_key = None, None
+    for kind, pattern, line in rules:
+        if not pattern:
+            continue
+        normalized = normalize_path(pattern)
+        if not rule_matches(normalized, target):
+            continue
+        key = (len(normalized), kind == "allow")
+        if best_key is None or key > best_key:
+            best, best_key = (kind, pattern, line), key
+    if best is None:
+        return True, None
+    return best[0] == "allow", best
+
+
+def robots_verdicts(text, paths, status=200):
+    """Monta a matriz robô x caminho para um robots.txt já lido."""
+    groups, sitemaps = parse_robots(text) if status == 200 else ([], [])
+    if status == 200:
+        situation = None
+    elif status is not None and 400 <= status < 500:
+        situation = f"HTTP {status}: robots.txt indisponível; o RFC 9309 permite acessar tudo"
+    else:
+        situation = (f"HTTP {status}" if status else "sem resposta") + \
+            ": robots.txt inalcançável; o RFC 9309 manda tratar como tudo bloqueado"
+    bots = []
+    for bot in BOTS:
+        matched, chosen = select_groups(groups, bot["token"])
+        rules = [rule for group in chosen for rule in group["regras"]]
+        results = []
+        for path in paths:
+            if situation:
+                allowed = status is not None and 400 <= status < 500
+                results.append({"caminho": path, "liberado": allowed, "regra": None,
+                                "motivo": situation})
+                continue
+            if urllib.parse.urlsplit(path).path == "/robots.txt":
+                results.append({"caminho": path, "liberado": True, "regra": None,
+                                "motivo": "o próprio /robots.txt é sempre liberado"})
+                continue
+            allowed, rule = decide(rules, path)
+            if rule:
+                kind = "Allow" if rule[0] == "allow" else "Disallow"
+                reason = f"grupo {matched}: {kind}: {rule[1]} (linha {rule[2]})"
+            elif matched:
+                reason = f"grupo {matched}: nenhuma regra casa"
+            else:
+                reason = "nenhum grupo vale para ele (nem *): sem regras"
+            results.append({"caminho": path, "liberado": allowed,
+                            "regra": f"{rule[0]}: {rule[1]}" if rule else None,
+                            "motivo": reason})
+        bots.append({**bot, "grupo": matched,
+                     "linhas_do_grupo": [group["linha"] for group in chosen],
+                     "caminhos": results})
+    return {"grupos": len(groups), "sitemaps": sitemaps, "situacao": situation, "robos": bots}
+
+
+def check_robots(url, paths=None, fetcher=None, local_text=None):
+    """Lê o robots.txt da origem de url (ou um arquivo local) e monta a matriz."""
+    origin = "{0.scheme}://{0.netloc}".format(urllib.parse.urlsplit(url))
+    paths = paths or [path_of(url)]
+    warnings = []
+    if local_text is not None:
+        status, source, text = 200, "arquivo local", local_text
+    else:
+        fetcher = fetcher or fetch
+        status, final_url, _, body = safe_fetch(fetcher, origin + "/robots.txt", warnings)
+        source = final_url
+        if status is not None and 300 <= status < 400:
+            warnings.append(f"redirecionamento sem fim (HTTP {status}); tratado como indisponível")
+            status = 404
+        if len(body) > ROBOTS_PARSE_LIMIT and status == 200:
+            warnings.append(f"maior que {ROBOTS_PARSE_LIMIT // 1024} KiB; lido só o começo")
+            body = body[:ROBOTS_PARSE_LIMIT]
+        text = body.decode("utf-8", "replace")
+    report = {"raio_x": VERSION, "url": url, "robots_txt": origin + "/robots.txt",
+              "lido_de": source, "status": status, "caminhos": paths, "avisos": warnings}
+    report.update(robots_verdicts(text, paths, status))
+    return report
+
+
+def render_robots(report):
+    local = report["lido_de"] == "arquivo local"
+    header = report["robots_txt"] + (" (arquivo local)" if local else "")
+    origin = ("Lido de arquivo local, sem rede" if local else
+              f"HTTP {report['status']}" if report["status"] else "Sem resposta")
+    lines = [f"Raio-X v{report['raio_x']} · robots.txt · {header}",
+             f"{origin} · {report['grupos']} grupo(s) · "
+             f"Sitemap: {', '.join(report['sitemaps']) or 'nenhum'}"]
+    if report["lido_de"] not in ("arquivo local", report["robots_txt"]):
+        lines.append(f"Lido de {report['lido_de']}")
+    if report["situacao"]:
+        lines.append(report["situacao"])
+    for warning in report["avisos"]:
+        lines.append("Aviso: " + warning)
+    lines.append("Caminhos: " + "  ".join(report["caminhos"]))
+    width = max(len(path) for path in report["caminhos"])
+    for key, title in CATEGORIES:
+        lines += ["", title]
+        for bot in (item for item in report["robos"] if item["categoria"] == key):
+            for index, result in enumerate(bot["caminhos"]):
+                name = bot["token"] if index == 0 else ""
+                verdict = "liberado " if result["liberado"] else "BLOQUEADO"
+                lines.append(f"  {name:<19}{result['caminho']:<{width}}  {verdict}  {result['motivo']}")
+    lines += ["", "Notas (fontes oficiais no README):"]
+    for bot in report["robos"]:
+        lines.append(f"  {bot['token']}: {bot['nota']}")
+    lines += ["",
+              "robots.txt é um pedido, não controle de acesso (RFC 9309). Bloquear não apaga",
+              "o que já foi coletado. Regras de CDN ou firewall não aparecem aqui."]
+    return "\n".join(lines)
+
+
 def analyze(url, fetcher=None):
     fetcher = fetcher or fetch
     status, final_url, headers, body = fetcher(url)
@@ -395,18 +664,33 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("url", help="URL completa, com https://")
     parser.add_argument("--json", action="store_true", help="saída em JSON")
+    parser.add_argument("--robots", action="store_true",
+                        help="matriz robô x caminho a partir do robots.txt")
+    parser.add_argument("--caminho", action="append", metavar="CAMINHO",
+                        help="caminho a testar com --robots (repita para vários; padrão: o da URL)")
+    parser.add_argument("--robots-arquivo", metavar="ARQUIVO",
+                        help="lê um robots.txt local em vez do site (implica --robots)")
     args = parser.parse_args(argv)
     if not is_http_url(args.url):
         print(f"URL inválida: {args.url}. Use o endereço completo, com http:// ou https://.",
               file=sys.stderr)
         return 2
+    robots = args.robots or args.robots_arquivo or args.caminho
     try:
-        report = analyze(args.url)
+        if robots:
+            local = None
+            if args.robots_arquivo:
+                local = pathlib.Path(args.robots_arquivo).read_text(encoding="utf-8-sig")
+            report = check_robots(args.url, [path_of(item) for item in args.caminho or []], local_text=local)
+        else:
+            report = analyze(args.url)
     except NETWORK_ERRORS as error:
         print(f"Não consegui abrir {args.url}: {error}", file=sys.stderr)
         return 2
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
+    elif robots:
+        print(render_robots(report))
     else:
         print(render(report))
     return 0

@@ -1,16 +1,18 @@
-# Raio-X v1: o que um robô vê na sua página
+# Raio-X v2: o que um robô vê na sua página
 
 [Read in English](README.md) · [Trilha Busca e IA na Knowvore](https://knowvore.com/pt-br/trilhas/busca-e-ia/)
 
 O Raio-X lê uma URL do jeito que um robô sem navegador lê: uma requisição, sem JavaScript. Ele acompanha a trilha Busca e IA e ganha uma verificação nova a cada aula.
 
-A versão 1 mostra:
+O modo padrão (desde a versão 1) mostra:
 
 - o status HTTP e o endereço final, se houver redirecionamento;
 - o `canonical` e se ele aponta para a URL final;
 - o `meta robots` e o header `X-Robots-Tag`, cada um na sua linha, com alerta para `noindex` ou `none`;
 - se a URL final está no sitemap, descoberto pelo `robots.txt` ou em `/sitemap.xml`;
 - o `h1` e a contagem de palavras visíveis no HTML entregue, sem JavaScript.
+
+Com `--robots` (versão 2), ele lê o `robots.txt` do site e monta a matriz robô × caminho: para cada robô conhecido de busca, de acesso pedido por usuário e de treinamento, e para cada caminho pedido, diz se está liberado ou bloqueado e qual regra decidiu.
 
 ## Rode
 
@@ -19,9 +21,56 @@ Precisa só de Python 3.9 ou mais novo. Baixe [raio_x.py](raio_x.py) e rode na p
 ```bash
 python3 raio_x.py https://seu-site.com/sua-pagina/
 python3 raio_x.py https://seu-site.com/sua-pagina/ --json
+python3 raio_x.py https://seu-site.com/ --robots --caminho / --caminho /blog/
+python3 raio_x.py https://seu-site.com/ --robots-arquivo robots-novo.txt --caminho /
+python3 raio_x.py https://seu-site.com/ --robots --json
 ```
 
+Sem `--caminho`, o caminho testado é o da URL. `--caminho` aceita caminho (`/blog/`) ou URL completa e pode ser repetido. `--robots-arquivo` lê um `robots.txt` local, sem acessar a rede: serve para testar uma mudança antes de publicar.
+
 `[ok]` e `[!!]` são sinais para investigar, não notas. O limite de 100 palavras é uma referência da aula, não uma regra de buscador. Passar em todos os itens não garante indexação, citação nem tráfego.
+
+## robots.txt: quem pode ler cada caminho (v2)
+
+O Raio-X segue o [RFC 9309](https://www.rfc-editor.org/rfc/rfc9309.html), o padrão do robots.txt:
+
+- **Grupo.** Vale o grupo com o nome do robô, comparado sem diferenciar maiúsculas. Vários grupos com o mesmo nome se juntam. Sem grupo próprio, vale o `*`. Sem `*`, não há regra e tudo está liberado. Duas exceções documentadas pelas empresas: o `Applebot` segue o grupo `Googlebot` se não houver um `Applebot`, e o `bingbot` segue o `msnbot` antes do `*`. Nenhum outro robô herda grupo de outro: `Applebot-Extended` não herda de `Applebot`.
+- **Regra.** Entre os `Allow` e `Disallow` do grupo que casam com o caminho, vence o mais longo. No empate, `Allow` vence. `Disallow:` vazio não bloqueia nada. O próprio `/robots.txt` está sempre liberado.
+- **Caracteres especiais.** `*` casa com qualquer sequência e `$` marca o fim do caminho. A comparação diferencia maiúsculas no caminho e normaliza a codificação: `%7E` e `~` são iguais, `é` e `%C3%A9` também.
+- **Resposta HTTP.** 4xx (por exemplo, 404) quer dizer robots.txt indisponível, e o RFC permite acessar tudo. 5xx ou falha de rede quer dizer inalcançável, e o RFC manda tratar tudo como bloqueado. Lê até 500 KiB, o mínimo que o RFC exige de um robô.
+
+A saída tem uma linha por robô e caminho, com `liberado` ou `BLOQUEADO` e o motivo: o grupo usado, a regra e a linha, ou "nenhuma regra casa".
+
+### Robôs conhecidos
+
+Tokens conferidos nas páginas oficiais em 14/12/2026. A lista está em `BOTS`, no começo da seção v2 do [raio_x.py](raio_x.py).
+
+| Token | Empresa | Categoria | O que a documentação diz | Fonte oficial |
+|---|---|---|---|---|
+| `Googlebot` | Google | Busca | Rastreador da Busca do Google | [Google, rastreadores comuns](https://developers.google.com/search/docs/crawling-indexing/google-common-crawlers) |
+| `bingbot` | Microsoft | Busca | Com grupo `bingbot`, ignora os demais; sem ele, usa o de `msnbot` e depois o `*` | [Bing Webmaster Blog, 03/05/2012](https://blogs.bing.com/webmaster/May-2012/To-crawl-or-not-to-crawl,-that-is-BingBot-s-questi/) (página atual de ajuda do Bing: *não conferido*) |
+| `OAI-SearchBot` | OpenAI | Busca | Sites bloqueados não aparecem nas respostas de busca do ChatGPT | [OpenAI, crawlers](https://developers.openai.com/api/docs/bots) |
+| `Claude-SearchBot` | Anthropic | Busca | Melhora a qualidade da busca; os robôs da Anthropic respeitam o robots.txt | [Anthropic](https://support.claude.com/en/articles/8896518-does-anthropic-crawl-data-from-the-web-and-how-can-site-owners-block-the-crawler) |
+| `PerplexityBot` | Perplexity | Busca | Mostra e linka sites nos resultados; não coleta para treinar modelos | [Perplexity, crawlers](https://docs.perplexity.ai/guides/bots) |
+| `Applebot` | Apple | Busca | Busca do Spotlight, Siri e Safari; sem regras para `Applebot`, segue as de `Googlebot`; os dados podem treinar modelos da Apple | [Apple, sobre o Applebot](https://support.apple.com/en-us/119829) |
+| `ChatGPT-User` | OpenAI | Acionado por usuário | Visita pedida por uma pessoa; as regras do robots.txt "may not apply" | [OpenAI, crawlers](https://developers.openai.com/api/docs/bots) |
+| `Claude-User` | Anthropic | Acionado por usuário | Busca a página quando alguém pergunta ao Claude; bloquear pode reduzir a visibilidade nas buscas feitas por usuários | [Anthropic](https://support.claude.com/en/articles/8896518-does-anthropic-crawl-data-from-the-web-and-how-can-site-owners-block-the-crawler) |
+| `Perplexity-User` | Perplexity | Acionado por usuário | "generally ignores robots.txt rules" | [Perplexity, crawlers](https://docs.perplexity.ai/guides/bots) |
+| `GPTBot` | OpenAI | Treinamento | Disallow indica que o conteúdo não deve ser usado para treinar modelos | [OpenAI, crawlers](https://developers.openai.com/api/docs/bots) |
+| `ClaudeBot` | Anthropic | Treinamento | Bloquear exclui o material futuro do site do treinamento; aceita `Crawl-delay` | [Anthropic](https://support.claude.com/en/articles/8896518-does-anthropic-crawl-data-from-the-web-and-how-can-site-owners-block-the-crawler) |
+| `Google-Extended` | Google | Treinamento | Token de controle, sem user agent HTTP próprio; não é sinal de ranking nem afeta a inclusão na Busca | [Google, controles de IA generativa](https://developers.google.com/search/docs/fundamentals/gen-ai-controls) e [rastreadores comuns](https://developers.google.com/search/docs/crawling-indexing/google-common-crawlers) |
+| `Applebot-Extended` | Apple | Treinamento | Não rastreia; decide se o que o `Applebot` coletou treina modelos; não afeta a busca | [Apple, sobre o Applebot](https://support.apple.com/en-us/119829) |
+| `meta-externalagent` | Meta | Treinamento | Treina modelos ou indexa conteúdo para produtos; a Meta guarda o robots.txt por até 24 h | [Meta, web crawlers](https://developers.facebook.com/docs/sharing/webmasters/web-crawlers/) |
+| `CCBot` | Common Crawl | Treinamento | A página orienta bloquear com `User-agent: CCBot`; o acervo é aberto e muito usado em IA | [Common Crawl, CCBot](https://commoncrawl.org/ccbot) |
+
+### O que a matriz não diz
+
+- robots.txt é um pedido, não controle de acesso: o RFC 9309 diz que as regras "are not a form of access authorization". Quem ignora o arquivo continua entrando.
+- Liberado não quer dizer que o robô vai visitar, indexar ou citar a página.
+- Alguns robôs acionados por usuário dizem que podem não seguir o robots.txt (veja a tabela). A matriz mostra o que o arquivo pede, não o que cada robô faz.
+- Bloquear agora não apaga o que já foi coletado ou usado em treinamento.
+- Bloqueios feitos por CDN, firewall ou servidor (por exemplo, por user agent ou IP) não aparecem no robots.txt e ficam fora da matriz.
+- A tabela de robôs é um retrato de 14/12/2026. As empresas mudam nomes e regras; confira as fontes antes de decidir.
 
 ## Diretivas por robô
 
@@ -29,7 +78,7 @@ python3 raio_x.py https://seu-site.com/sua-pagina/ --json
 
 ## Como ele se comporta
 
-Cada recurso recebe uma requisição: a página, o `robots.txt` e cada sitemap, até 20. Passando disso, os restantes não são lidos e a saída avisa quantos ficaram de fora. O user agent se identifica como `KnowvoreRaioX/1 (+https://knowvore.com)`. Use em sites seus ou que você tem permissão para testar.
+Cada recurso recebe uma requisição: a página, o `robots.txt` e cada sitemap, até 20. Passando disso, os restantes não são lidos e a saída avisa quantos ficaram de fora. Com `--robots`, só o `robots.txt` é pedido; com `--robots-arquivo`, nada é pedido. O user agent se identifica como `KnowvoreRaioX/2 (+https://knowvore.com)`. Use em sites seus ou que você tem permissão para testar.
 
 ## Limites conhecidos
 
@@ -45,7 +94,7 @@ Cada recurso recebe uma requisição: a página, o `robots.txt` e cada sitemap, 
 Os testes usam arquivos locais em `fixtures/` e não acessam a rede.
 
 ```bash
-python3 -m unittest -v test_raio_x
+python3 -m unittest -v test_raio_x test_robots
 ```
 
 Achou um resultado estranho? Abra uma issue com a versão do Python, o comando e a saída.

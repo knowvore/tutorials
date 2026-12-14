@@ -1,0 +1,2 @@
+# Fixture: robots.txt que só declara o sitemap, sem nenhum grupo.
+Sitemap: https://exemplo.test/sitemap.xml
