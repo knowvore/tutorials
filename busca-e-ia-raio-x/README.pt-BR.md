@@ -1,4 +1,4 @@
-# Raio-X v2: o que um robô vê na sua página
+# Raio-X v3: o que um robô vê na sua página
 
 [Read in English](README.md) · [Trilha Busca e IA na Knowvore](https://knowvore.com/pt-br/trilhas/busca-e-ia/)
 
@@ -14,6 +14,12 @@ O modo padrão (desde a versão 1) mostra:
 
 Com `--robots` (versão 2), ele lê o `robots.txt` do site e monta a matriz robô × caminho: para cada robô conhecido de busca, de acesso pedido por usuário e de treinamento, e para cada caminho pedido, diz se está liberado ou bloqueado e qual regra decidiu.
 
+Com `--extrair` (versão 3), ele mostra o texto principal como um agente sem navegador o recebe, com uma só requisição:
+
+- o `<title>` e a contagem de `h1` a `h6`, parágrafos, itens de lista, tabelas e blocos de código;
+- o texto de `<main>` ou `<article>` em ordem, como texto simples: títulos com `#`, listas com `-` ou número, tabelas com `|`, código recuado e links como `[texto](URL)`. Sem `<main>`, usa a página sem `nav`, `header`, `footer` e `aside`;
+- cada bloco `<script type="application/ld+json">`: se é JSON válido, que `@type` declara e, para `VideoObject`, se faltam as propriedades que o Google lista como obrigatórias (`name`, `thumbnailUrl`, `uploadDate`).
+
 ## Rode
 
 Precisa só de Python 3.9 ou mais novo. Baixe [raio_x.py](raio_x.py) e rode na pasta onde salvou o arquivo. A URL precisa começar com `http://` ou `https://`.
@@ -24,11 +30,13 @@ python3 raio_x.py https://seu-site.com/sua-pagina/ --json
 python3 raio_x.py https://seu-site.com/ --robots --caminho / --caminho /blog/
 python3 raio_x.py https://seu-site.com/ --robots-arquivo robots-novo.txt --caminho /
 python3 raio_x.py https://seu-site.com/ --robots --json
+python3 raio_x.py https://seu-site.com/sua-pagina/ --extrair
+python3 raio_x.py https://seu-site.com/sua-pagina/ --extrair --json
 ```
 
 Sem `--caminho`, o caminho testado é o da URL. `--caminho` aceita caminho (`/blog/`) ou URL completa e pode ser repetido. `--robots-arquivo` lê um `robots.txt` local, sem acessar a rede: serve para testar uma mudança antes de publicar.
 
-`[ok]` e `[!!]` são sinais para investigar, não notas. O limite de 100 palavras é uma referência da aula, não uma regra de buscador. Passar em todos os itens não garante indexação, citação nem tráfego.
+`[ok]` e `[!!]` são sinais para investigar, não notas. O limite de 100 palavras é uma referência da aula, não uma regra de buscador. Passar em todos os itens não garante indexação, citação nem tráfego. A checagem de JSON-LD não substitui o Teste de resultados avançados do Google (Rich Results Test): ela só lê a sintaxe, os tipos e as propriedades obrigatórias de `VideoObject`.
 
 ## robots.txt: quem pode ler cada caminho (v2)
 
@@ -80,7 +88,7 @@ Tokens conferidos nas páginas oficiais em 14/12/2026. A lista está em `BOTS`, 
 
 ## Como ele se comporta
 
-Cada recurso recebe uma requisição: a página, o `robots.txt` e cada sitemap, até 20. Passando disso, os restantes não são lidos e a saída avisa quantos ficaram de fora. Com `--robots`, só o `robots.txt` é pedido; com `--robots-arquivo`, nada é pedido. O user agent se identifica como `KnowvoreRaioX/2 (+https://knowvore.com)`. Use em sites seus ou que você tem permissão para testar.
+Cada recurso recebe uma requisição: a página, o `robots.txt` e cada sitemap, até 20. Passando disso, os restantes não são lidos e a saída avisa quantos ficaram de fora. Com `--robots`, só o `robots.txt` é pedido; com `--robots-arquivo`, nada é pedido. Com `--extrair`, só a página é pedida. O user agent se identifica como `KnowvoreRaioX/3 (+https://knowvore.com)`. Use em sites seus ou que você tem permissão para testar.
 
 ## Limites conhecidos
 
@@ -90,7 +98,10 @@ Cada recurso recebe uma requisição: a página, o `robots.txt` e cada sitemap, 
 - Sitemaps `.gz` não são lidos; a saída avisa.
 - No sitemap, só contam os `<loc>` de `<url>` e `<sitemap>` do protocolo. Extensões como `image:loc` ficam de fora.
 - No `--robots`, caracteres reservados não são codificados antes da comparação. O RFC 9309 mostra que a regra `/foo/bar?baz=https://foo.bar` deve casar com `/foo/bar?baz=https%3A%2F%2Ffoo.bar`; o Raio-X compara `:` e `/` como estão e não casa esse par. Só caracteres não reservados codificados (`%7E` e `~`) e bytes fora do ASCII são normalizados.
-- O texto de `<script>`, `<style>`, `<template>`, `<svg>` e `<noscript>` não entra na contagem. O de `<noscript>` não aparece para quem tem JavaScript, por isso fica de fora.
+- O texto de `<script>`, `<style>`, `<template>`, `<svg>` e `<noscript>` não entra na contagem. O de `<noscript>` não aparece para quem tem JavaScript, por isso fica de fora. O mesmo vale para a extração.
+- A extração não lê atributos como `hidden` ou CSS: texto escondido no HTML aparece na saída, como apareceria para um leitor sem navegador.
+- Tabela dentro de tabela vira texto da célula de fora.
+- Na extração, a codificação também vem só do `charset` do header `Content-Type`, com UTF-8 se ele faltar; o `<meta charset>` não é lido.
 
 ## Testes
 

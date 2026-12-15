@@ -220,7 +220,7 @@ class CheckRobotsTest(unittest.TestCase):
         report = raio_x.check_robots("https://exemplo.test/", ["/", "/privado/x"],
                                      local_text=ROBOTS)
         text = raio_x.render_robots(report)
-        self.assertIn("Raio-X v2 · robots.txt", text)
+        self.assertIn(f"Raio-X v{raio_x.VERSION} · robots.txt", text)
         self.assertIn("Acionados por usuário", text)
         self.assertIn("BLOQUEADO  grupo gptbot: Disallow: / (linha 10)", text)
         self.assertIn("não controle de acesso", text)
@@ -266,6 +266,15 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("UTF-8", out)
         self.assertIn("BLOQUEADO", out)
+
+    def test_robots_e_extrair_juntos(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code, out = self.run_cli("https://exemplo.test/", "--robots-arquivo",
+                                     str(FIXTURES / "robots-v2.txt"), "--extrair")
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "")
+        self.assertIn("não os dois juntos", err.getvalue())
 
 
 if __name__ == "__main__":

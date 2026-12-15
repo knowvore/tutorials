@@ -1,4 +1,4 @@
-# Raio-X v2: what a bot sees on your page
+# Raio-X v3: what a bot sees on your page
 
 [Leia em português](README.pt-BR.md) · [Busca e IA track on Knowvore](https://knowvore.com/pt-br/trilhas/busca-e-ia/)
 
@@ -14,6 +14,12 @@ The default mode (since version 1) reports:
 
 With `--robots` (version 2), it reads the site's `robots.txt` and builds a bot × path matrix: for each known search, user-triggered and training bot, and for each requested path, it says whether the path is allowed or blocked and which rule decided.
 
+With `--extrair` (version 3), it shows the main text as an agent without a browser receives it, in a single request:
+
+- the `<title>` and counts of `h1` to `h6`, paragraphs, list items, tables, and code blocks;
+- the text of `<main>` or `<article>` in order, as plain text: headings with `#`, lists with `-` or numbers, tables with `|`, indented code, and links as `[text](URL)`. Without `<main>`, it uses the page minus `nav`, `header`, `footer`, and `aside`;
+- each `<script type="application/ld+json">` block: whether it is valid JSON, which `@type` it declares and, for `VideoObject`, whether the properties Google lists as required (`name`, `thumbnailUrl`, `uploadDate`) are missing.
+
 ## Run
 
 Python 3.9 or newer, standard library only. The URL must start with `http://` or `https://`.
@@ -24,11 +30,13 @@ python3 raio_x.py https://your-site.com/your-page/ --json
 python3 raio_x.py https://your-site.com/ --robots --caminho / --caminho /blog/
 python3 raio_x.py https://your-site.com/ --robots-arquivo new-robots.txt --caminho /
 python3 raio_x.py https://your-site.com/ --robots --json
+python3 raio_x.py https://your-site.com/your-page/ --extrair
+python3 raio_x.py https://your-site.com/your-page/ --extrair --json
 ```
 
 Without `--caminho` (path), the URL's own path is tested. `--caminho` takes a path (`/blog/`) or a full URL and can be repeated. `--robots-arquivo` reads a local `robots.txt` without any network request, so you can test a change before publishing it.
 
-`[ok]` and `[!!]` are prompts to investigate, not grades. The 100-word threshold is a teaching reference, not a search engine rule. Passing every check does not guarantee indexing, citation, or traffic.
+`[ok]` and `[!!]` are prompts to investigate, not grades. The 100-word threshold is a teaching reference, not a search engine rule. Passing every check does not guarantee indexing, citation, or traffic. The JSON-LD check does not replace Google's Rich Results Test: it only reads syntax, types, and the required `VideoObject` properties.
 
 ## robots.txt: who may read each path (v2)
 
@@ -80,7 +88,7 @@ Tokens checked on the official pages on 2026-12-14. The list lives in `BOTS`, at
 
 ## Behavior
 
-One request per resource: the page, `robots.txt`, and each sitemap, up to 20. Beyond that, the rest are skipped and the output says how many. With `--robots`, only `robots.txt` is requested; with `--robots-arquivo`, nothing is. The user agent identifies itself as `KnowvoreRaioX/2 (+https://knowvore.com)`. Use it on sites you own or are allowed to test.
+One request per resource: the page, `robots.txt`, and each sitemap, up to 20. Beyond that, the rest are skipped and the output says how many. With `--robots`, only `robots.txt` is requested; with `--robots-arquivo`, nothing is. With `--extrair`, only the page is requested. The user agent identifies itself as `KnowvoreRaioX/3 (+https://knowvore.com)`. Use it on sites you own or are allowed to test.
 
 ## Known limits
 
@@ -90,7 +98,10 @@ One request per resource: the page, `robots.txt`, and each sitemap, up to 20. Be
 - `.gz` sitemaps are not read; the output warns.
 - In sitemaps, only `<loc>` inside protocol `<url>` and `<sitemap>` elements counts. Extensions such as `image:loc` are ignored.
 - In `--robots`, reserved characters are not percent-encoded before comparison. RFC 9309 shows the rule `/foo/bar?baz=https://foo.bar` matching `/foo/bar?baz=https%3A%2F%2Ffoo.bar`; Raio-X compares `:` and `/` as written and does not match that pair. Only encoded unreserved characters (`%7E` and `~`) and non-ASCII bytes are normalized.
-- Text inside `<script>`, `<style>`, `<template>`, `<svg>`, and `<noscript>` is not counted.
+- Text inside `<script>`, `<style>`, `<template>`, `<svg>`, and `<noscript>` is not counted, in the default mode or in extraction.
+- Extraction does not read `hidden` attributes or CSS: text hidden in the HTML shows up, as it would for a reader without a browser.
+- A table nested in a table becomes text of the outer cell.
+- Extraction also takes the encoding only from the `Content-Type` `charset`, falling back to UTF-8; `<meta charset>` is not read.
 
 ## Tests
 
